@@ -39,6 +39,8 @@ import sys
 import shutil
 import tempfile
 import textwrap
+import urllib.error
+import urllib.request
 import enum
 from hashlib import sha256
 from pathlib import PurePath, Path
@@ -108,10 +110,15 @@ def parse_version_string(version_str):
     return version_base, rc, platform
 
 
-def download_with_wget(remote_file, local_file):
-    result = subprocess.run(['wget', '-O', local_file, remote_file],
-                            stderr=subprocess.STDOUT, stdout=subprocess.PIPE)
-    return result.returncode == 0, result.stdout.decode().rstrip()
+def download(remote_file, local_file):
+    """Download with the standard library, so no wget is needed (e.g. on Windows)."""
+    try:
+        with urllib.request.urlopen(remote_file, timeout=60) as response, open(local_file, 'wb') as f:
+            shutil.copyfileobj(response, f)
+    except (urllib.error.URLError, OSError, ValueError) as e:
+        Path(local_file).unlink(missing_ok=True)
+        return False, str(e)
+    return True, ''
 
 
 def verify_with_gpg(
@@ -119,15 +126,18 @@ def verify_with_gpg(
     signature_filename,
     output_filename: t.Optional[str] = None
 ) -> tuple[int, str]:
-    with tempfile.NamedTemporaryFile() as status_file:
+    # A path in a temporary directory rather than an open NamedTemporaryFile:
+    # Windows doesn't let gpg open a file that is still open here.
+    with tempfile.TemporaryDirectory() as status_dir:
+        status_file = Path(status_dir) / 'gpg-status'
         args = [
-            'gpg', '--yes', '--verify', '--verify-options', 'show-primary-uid-only', "--status-file", status_file.name,
+            'gpg', '--yes', '--verify', '--verify-options', 'show-primary-uid-only', "--status-file", str(status_file),
             '--output', output_filename if output_filename else '', signature_filename, filename]
 
         env = dict(os.environ, LANGUAGE='en')
         result = subprocess.run(args, stderr=subprocess.STDOUT, stdout=subprocess.PIPE, env=env)
 
-        gpg_data = status_file.read().decode().rstrip()
+        gpg_data = status_file.read_bytes().decode().rstrip() if status_file.exists() else ''
 
     log.debug(f'Result from GPG ({result.returncode}): {result.stdout.decode()}')
     log.debug(f"{gpg_data}")
@@ -262,14 +272,14 @@ def get_files_from_hosts_and_compare(
         return host.rstrip('/') + '/' + path.lstrip('/')
 
     url = join_url(primary_host)
-    success, output = download_with_wget(url, filename)
+    success, output = download(url, filename)
     if not success:
         log.error(
             f"couldn't fetch file ({url}). "
             "Have you specified the version number in the following format?\n"
             f"{VERSION_FORMAT} "
             f"(example: {VERSION_EXAMPLE})\n"
-            f"wget output:\n{indent(output)}")
+            f"download error:\n{indent(output)}")
         return ReturnCode.FILE_GET_FAILED
     else:
         log.info(f"got file {url} as {filename}")
@@ -278,12 +288,12 @@ def get_files_from_hosts_and_compare(
     for i, host in enumerate(other_hosts):
         url = join_url(host)
         fname = filename + f'.{i + 2}'
-        success, output = download_with_wget(url, fname)
+        success, output = download(url, fname)
 
         if require_all and not success:
             log.error(
                 f"{host} failed to provide file ({url}), but {primary_host} did?\n"
-                f"wget output:\n{indent(output)}")
+                f"download error:\n{indent(output)}")
             return ReturnCode.FILE_MISSING_FROM_ONE_HOST
         elif not success:
             log.warning(
@@ -521,13 +531,13 @@ def verify_published_handler(args: argparse.Namespace) -> ReturnCode:
     # download binaries
     for _, binary_filename in hashes_to_verify:
         log.info(f"downloading {binary_filename} to {WORKINGDIR}")
-        success, output = download_with_wget(
+        success, output = download(
             HOST1 + remote_dir + binary_filename, binary_filename)
 
         if not success:
             log.error(
                 f"failed to download {binary_filename}\n"
-                f"wget output:\n{indent(output)}")
+                f"download error:\n{indent(output)}")
             return ReturnCode.BINARY_DOWNLOAD_FAILED
 
     # verify hashes
