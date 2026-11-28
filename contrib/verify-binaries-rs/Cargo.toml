@@ -1,0 +1,36 @@
+[package]
+name = "verify-binaries-rs"
+version = "0.1.0"
+edition = "2024"
+description = "Checks Bitcoin Core release files against guix.sigs attestations from builders you choose to trust"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "bitcoin-verify"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+clap = { version = "4.6.10", features = ["derive"] }
+dirs = "7.0.0"
+hex = "0.4.3"
+pgp = "0.21"
+serde = { version = "1.0.229", features = ["derive"] }
+sha2 = "0.11.2"
+toml = "1.2.3"
+
+# TLS only protects the download; trust comes from the builders' signatures.
+# On Windows: SChannel and the Windows certificate store, so the .exe needs no
+# C crypto library. Elsewhere: rustls with Mozilla's roots.
+[target.'cfg(windows)'.dependencies]
+ureq = { version = "3", default-features = false, features = ["native-tls-no-default", "gzip"] }
+
+[target.'cfg(not(windows))'.dependencies]
+ureq = "3"
+
+[profile.release]
+codegen-units = 1
+lto = true
+panic = "abort"
+strip = true
